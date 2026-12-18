@@ -145,6 +145,19 @@ details summary{cursor:pointer}
   <div id="predBody"></div>
   <div id="predHistory"></div>
 </section>
+
+<section id="tickets" class="page hidden">
+  <div class="card">
+    <h2 class="title">🎯 TICKETS DU JOUR</h2>
+    <p class="hint">Trois combinaisons calculées à partir des pronostics statistiques de MD ZE ZAYE. Les rencontres et marchés sont sélectionnés uniquement si les données du modèle sont disponibles.</p>
+    <div class="row">
+      <span class="badge" id="ticketDate">Date : —</span>
+      <button class="btn" onclick="refreshDailyTickets()">↻ Actualiser l’analyse</button>
+    </div>
+    <div class="warning">Aucun ticket n’est garanti. « Prudent » décrit seulement un seuil statistique plus élevé, pas un pari sans risque. N’engage jamais d’argent que tu ne peux pas perdre.</div>
+  </div>
+  <div id="ticketsBody"><div class="empty">Ouverture du moteur d’analyse…</div></div>
+</section>
 <div id="ovl" class="ovl hidden" onclick="closeOvl()"><img id="ovlImg" alt="Aperçu de l’affiche"><button class="btn primary ovlx" onclick="closeOvl()">✕ Fermer</button></div>
 
 </div>
@@ -154,6 +167,7 @@ details summary{cursor:pointer}
   <button data-page="analysis"><i>▥</i>Analyse</button>
   <button data-page="pronostics"><i>✓</i>Pronostics</button>
   <button data-page="prediction"><i>◉</i>Prédiction</button>
+  <button data-page="tickets"><i>🎯</i>Tickets</button>
 </nav>
 
 <script>
@@ -1464,5 +1478,133 @@ loadTab(false);
 })();
 
 </script>
+<script>
+(function () {
+  'use strict';
+  const $t = id => document.getElementById(id);
+  const escT = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let dailyTickets = [];
+
+  function todayLocal() {
+    return new Intl.DateTimeFormat('en-CA', {timeZone:'Africa/Porto-Novo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  }
+  function ticketCandidates() {
+    const day = (predInfo && predInfo.days || []).find(d => d.date === todayLocal());
+    if (!day) return [];
+    const out = [];
+    day.items.forEach(it => {
+      const f = it.f, p = it.pred;
+      if (!f || !p || p.err || (f.utc && Date.parse(f.utc) <= Date.now())) return;
+      const markets = [];
+      if (p.pick && p.pick.sub) markets.push({family:p.pick.fam || 'principal', label:p.pick.sub, probability:p.pick.p, code:p.pick.code, weak:!!p.pick.weak});
+      (p.others || []).forEach(o => markets.push({family:o.fam || o.chk && o.chk.t || 'autre',label:o.label,probability:o.p,code:o.code || '',weak:false}));
+      markets.forEach(m => {
+        if (!m.label || !Number.isFinite(m.probability) || m.probability < 0.60 || m.probability > 0.95 || m.weak) return;
+        out.push({
+          id:String(f.id), time: f.utc ? new Intl.DateTimeFormat('fr-FR',{timeZone:'Africa/Porto-Novo',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(f.utc)) : '--:--',
+          league:f.comp || f.code || 'Championnat', home:f.home, away:f.away, market:m.label,
+          family:m.family, probability:m.probability, sample:p.n || 0,
+          confidence:p.conf && p.conf.label ? p.conf.label : 'Indicative'
+        });
+      });
+    });
+    return out;
+  }
+
+  function chooseTicket(pool, count, threshold, usedIds, label) {
+    const chosen=[], families=new Set();
+    while (chosen.length < count) {
+      const options=pool.filter(x => !usedIds.has(x.id) && x.probability >= threshold);
+      if (!options.length) break;
+      options.sort((a,b) => {
+        const diversityA=families.has(a.family)?-0.08:0.035;
+        const diversityB=families.has(b.family)?-0.08:0.035;
+        return (b.probability+diversityB+b.sample*0.001)-(a.probability+diversityA+a.sample*0.001);
+      });
+      const next=options[0];
+      chosen.push(next); usedIds.add(next.id); families.add(next.family);
+    }
+    return {label,required:count,items:chosen,threshold};
+  }
+
+  function buildTickets() {
+    const pool=ticketCandidates(), used=new Set();
+    dailyTickets=[
+      chooseTicket(pool,3,0.76,used,'🟢 Ticket prudent'),
+      chooseTicket(pool,4,0.66,used,'🟡 Ticket équilibré'),
+      chooseTicket(pool,5,0.60,used,'🔴 Ticket challenge')
+    ];
+    renderTickets();
+  }
+
+  function renderTickets() {
+    const host=$t('ticketsBody'); if(!host) return;
+    if($t('ticketDate')) $t('ticketDate').textContent='Date : '+todayLocal();
+    if (!dailyTickets.length) { host.innerHTML='<div class="empty">Les tickets ne sont pas encore calculés.</div>'; return; }
+    host.innerHTML=dailyTickets.map((t,i)=>{
+      const complete=t.items.length===t.required;
+      const pct=t.items.length ? Math.round(t.items.reduce((s,x)=>s*x.probability,1)*10000)/100 : 0;
+      return '<article class="card" id="ticket-card-'+i+'" style="border-top:4px solid '+['#23945b','#d6a400','#c94a4a'][i]+'">'+
+        '<h2 class="title">'+t.label+'</h2><div class="hint">'+t.items.length+'/'+t.required+' matchs sélectionnés · seuil individuel '+Math.round(t.threshold*100)+' %</div>'+
+        (complete ? '' : '<div class="warning">Ticket incomplet : seulement '+t.items.length+' rencontre(s) répondent aux critères avec des données disponibles. Aucun match fictif n’a été ajouté.</div>')+
+        t.items.map((x,k)=>'<div style="padding:11px 0;border-bottom:1px solid var(--line)"><div class="hint">'+(k+1)+'. '+escT(x.league)+' · '+escT(x.time)+'</div><b>'+escT(x.home)+' — '+escT(x.away)+'</b><div style="margin-top:4px;color:var(--blue);font-weight:800">'+escT(x.market)+'</div><div class="hint">Probabilité estimée : '+Math.round(x.probability*100)+' % · base : '+x.sample+' matchs/équipe · '+escT(x.confidence)+'</div></div>').join('')+
+        '<div class="hint" style="margin-top:10px">Probabilité combinée théorique indicative : '+(complete?pct+' %':'non affichée')+'. Les événements ne sont pas nécessairement indépendants.</div>'+
+        '<div class="row" style="margin-top:12px"><button class="btn primary" onclick="downloadDailyTicket('+i+')">📥 Télécharger PNG</button><button class="btn" onclick="shareDailyTicket('+i+')">📤 Partager</button></div></article>';
+    }).join('');
+  }
+
+  function ticketCanvas(index) {
+    const t=dailyTickets[index]; if(!t) return Promise.reject(new Error('Ticket indisponible'));
+    const width=900, rowH=126, height=250+Math.max(1,t.items.length)*rowH;
+    const c=document.createElement('canvas'); c.width=width; c.height=height;
+    const ctx=c.getContext('2d');
+    ctx.fillStyle='#101827'; ctx.fillRect(0,0,width,height);
+    ctx.fillStyle='#f2c94c'; ctx.font='bold 42px Arial'; ctx.fillText('MD ZE ZAYE',48,66);
+    ctx.fillStyle='#ffffff'; ctx.font='bold 34px Arial'; ctx.fillText(t.label,48,126);
+    ctx.fillStyle='#aebbd0'; ctx.font='22px Arial'; ctx.fillText('TICKETS DU JOUR · '+todayLocal(),48,170);
+    let y=220;
+    t.items.forEach((x,i)=>{
+      ctx.fillStyle='#1d2a3d'; ctx.fillRect(36,y,width-72,106);
+      ctx.fillStyle='#f2c94c'; ctx.font='bold 21px Arial'; ctx.fillText((i+1)+'. '+x.league+' · '+x.time,58,y+32);
+      ctx.fillStyle='#fff'; ctx.font='bold 26px Arial'; ctx.fillText(x.home+' — '+x.away,58,y+68);
+      ctx.fillStyle='#8ec5ff'; ctx.font='bold 22px Arial'; ctx.fillText(x.market+'  ·  '+Math.round(x.probability*100)+' %',58,y+96);
+      y+=rowH;
+    });
+    ctx.fillStyle='#aebbd0'; ctx.font='18px Arial'; ctx.fillText('Estimations statistiques, jamais garanties. Jouez de façon responsable.',48,height-35);
+    return new Promise(resolve=>c.toBlob(b=>b?resolve(b):reject(new Error('Création de l’image impossible')),'image/png'));
+  }
+
+  window.downloadDailyTicket=async function(i){
+    try { const blob=await ticketCanvas(i), url=URL.createObjectURL(blob), a=document.createElement('a'); a.href=url; a.download='MD-ZE-ZAYE-ticket-'+(i+1)+'-'+todayLocal()+'.png'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1500); }
+    catch(e){ alert('Téléchargement impossible : '+e.message); }
+  };
+  window.shareDailyTicket=async function(i){
+    try {
+      const blob=await ticketCanvas(i), file=new File([blob],'MD-ZE-ZAYE-ticket-'+(i+1)+'.png',{type:'image/png'});
+      if(navigator.share && (!navigator.canShare || navigator.canShare({files:[file]}))) await navigator.share({title:'MD ZE ZAYE - '+dailyTickets[i].label,text:'Ticket du jour · '+todayLocal(),files:[file]});
+      else { await window.downloadDailyTicket(i); const text='Mon ticket MD ZE ZAYE : '+dailyTickets[i].items.map(x=>x.home+' - '+x.away+' : '+x.market).join(' | '); window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank'); }
+    } catch(e) { if(e.name!=='AbortError') alert('Partage indisponible sur ce navigateur. Tu peux télécharger le PNG.'); }
+  };
+
+  window.refreshDailyTickets=async function(){
+    const host=$t('ticketsBody'); host.innerHTML='<div class="empty">Actualisation des matchs et des analyses…</div>';
+    try {
+      if(typeof generatePred==='function') await generatePred(true);
+      buildTickets();
+    } catch(e) { host.innerHTML='<div class="warning">Analyse indisponible : '+escT(e.message)+'</div>'; }
+  };
+
+  window.openDailyTickets=async function(){
+    if(typeof predState!=='undefined' && (predState==='idle' || predState==='error' || !predInfo || !predInfo.days)) {
+      $t('ticketsBody').innerHTML='<div class="empty">Chargement des matchs et du moteur statistique…</div>';
+      if(typeof generatePred==='function') await generatePred(false);
+    }
+    if(typeof predState!=='undefined' && predState==='ok') buildTickets();
+    else if(!dailyTickets.length) $t('ticketsBody').innerHTML='<div class="empty">Les analyses ne sont pas disponibles pour le moment. Réessaie lorsque le serveur sera réveillé.</div>';
+  };
+  document.querySelectorAll('[data-page="tickets"]').forEach(b=>b.addEventListener('click',()=>setTimeout(window.openDailyTickets,0)));
+})();
+</script>
+
 </body>
 </html>
